@@ -34,7 +34,7 @@ class OMGMailIMAPConfig:
         assert self.imap_user is not None
         assert self.imap_password is not None
 
-        LOGGER.info(
+        LOGGER.debug(
             f"Logging into IMAP server host={self.imap_host} port={self.imap_port} "
             f"user={self.imap_user}"
         )
@@ -43,7 +43,7 @@ class OMGMailIMAPConfig:
         try:
             yield imap
         finally:
-            LOGGER.info("Logging out from IMAP server")
+            LOGGER.debug("Logging out from IMAP server")
             imap.logout()
 
 
@@ -87,9 +87,9 @@ def upload_mail_record(
     imap_date = imap_date_from_message(msg)
     mailbox = mailbox_from_message(msg, config)
     try:
-        LOGGER.info(f"Appending message id={mail.id} to mailbox='{mailbox}'...")
+        LOGGER.debug(f"Appending message id={mail.id} to mailbox='{mailbox}'...")
         imap.append(mailbox, "", imap_date, mail.raw_content)
-        LOGGER.info(f"Uploaded message id={mail.id}")
+        LOGGER.debug(f"Uploaded message id={mail.id}")
     except Exception as e:
         LOGGER.error(f"Failed to upload message id={mail.id}: {e}")
         raise

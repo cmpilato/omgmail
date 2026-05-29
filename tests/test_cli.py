@@ -22,23 +22,21 @@ def test_process_returns_without_imap_config_when_queue_is_empty(tmp_path: Path)
 
 
 def test_configure_logging_uses_datestamped_format(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    recorded: dict[str, object] = {}
-
-    class _RootLogger:
-        handlers: list[object] = []
-
-    def fake_basic_config(**kwargs: object) -> None:
-        recorded.update(kwargs)
-
-    monkeypatch.setattr("omgmail.cli.logging.basicConfig", fake_basic_config)
-
-    _configure_logging(root_logger=_RootLogger())
-
-    assert recorded == {
-        "level": logging.INFO,
-        "format": LOG_FORMAT,
-        "datefmt": LOG_DATE_FORMAT,
-    }
+    pkg_logger = logging.getLogger("omgmail")
+    original_handlers = pkg_logger.handlers[:]
+    pkg_logger.handlers.clear()
+    try:
+        _configure_logging(level=logging.WARNING)
+        assert pkg_logger.level == logging.WARNING
+        assert len(pkg_logger.handlers) == 1
+        handler = pkg_logger.handlers[0]
+        assert isinstance(handler, logging.StreamHandler)
+        fmt = handler.formatter
+        assert fmt is not None
+        assert fmt._fmt == LOG_FORMAT
+        assert fmt.datefmt == LOG_DATE_FORMAT
+    finally:
+        pkg_logger.handlers[:] = original_handlers
 
 
 def test_process_logs_message_context_for_upload_failures(
@@ -73,7 +71,7 @@ def test_process_logs_message_context_for_upload_failures(
     )
     monkeypatch.setattr("omgmail.cli.upload_mail_record", fail_upload)
 
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.INFO, logger="omgmail")
 
     assert _do_process(config) == 0
 

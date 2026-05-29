@@ -63,6 +63,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=30_000,
         help="SQLite busy timeout in milliseconds (default: %(default)s)",
     )
+    parser.add_argument(
+        "--log-level",
+        choices=["debug", "info", "warning", "error"],
+        default="info",
+        help="Minimum log level (default: %(default)s)",
+    )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("ingest", help="Read a message from stdin and queue it")
@@ -147,17 +153,24 @@ def _do_ingest(queue_config: QueueConfig) -> int:
     return stash_new_mail(queue_config)
 
 
-def _configure_logging(root_logger: logging.Logger | None = None) -> None:
-    logger = root_logger or logging.getLogger()
-    if not logger.handlers:
-        logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+def _configure_logging(level: int = logging.INFO) -> None:
+    """Configure the 'omgmail' package logger.
+
+    All module loggers (e.g. omgmail.cli, omgmail.imap_interface) are children
+    of this logger and inherit its level and handlers.
+    """
+    pkg_logger = logging.getLogger("omgmail")
+    pkg_logger.setLevel(level)
+    if not pkg_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
+        pkg_logger.addHandler(handler)
 
 
 def _do_process(queue_config: QueueConfig) -> int:
-    _configure_logging()
 
     if not has_pending_mail(queue_config):
-        LOGGER.info("Queue is empty; nothing to process.")
+        LOGGER.debug("Queue is empty; nothing to process.")
         return 0
 
     try:
@@ -294,6 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
     queue_config = build_config(args)
+    _configure_logging(level=getattr(logging, args.log_level.upper()))
 
     if args.command == "ingest":
         return _do_ingest(queue_config)
