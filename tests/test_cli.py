@@ -3,7 +3,14 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from omgmail.cli import LOG_DATE_FORMAT, LOG_FORMAT, _configure_logging, _do_process, _do_queue
+from omgmail.cli import (
+    LOG_DATE_FORMAT,
+    LOG_FORMAT,
+    _configure_logging,
+    _do_process,
+    _do_queue,
+    main,
+)
 from omgmail.db_interface import QueueConfig, set_config_value, stash_new_mail
 
 
@@ -13,6 +20,28 @@ def _queue_config(tmp_path: Path) -> QueueConfig:
         emergency_dump_path=tmp_path / "emergency_dump.txt",
         lock_file_path=tmp_path / "queue.lock",
     )
+
+
+def test_config_redacts_passwords_unless_explicitly_requested(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
+    options = ["--db-path", str(tmp_path / "queue.sqlite3")]
+    assert main([*options, "config", "set", "imap.password", "secret"]) == 0
+    assert "secret" not in capsys.readouterr().out
+    assert main([*options, "config", "list"]) == 0
+    assert "imap.password=********" in capsys.readouterr().out
+    assert main([*options, "config", "get", "imap.password"]) == 0
+    assert capsys.readouterr().out.strip() == "********"
+    assert main([*options, "config", "get", "imap.password", "--show-secret"]) == 0
+    assert capsys.readouterr().out.strip() == "secret"
+
+
+def test_pull_rejects_missing_or_invalid_configuration(tmp_path: Path) -> None:
+    options = ["--db-path", str(tmp_path / "queue.sqlite3")]
+    assert main([*options, "pull"]) == 1
+    assert main([*options, "config", "set", "pop3.host", "example.com"]) == 0
+    assert main([*options, "config", "set", "pop3.user", "user"]) == 0
+    assert main([*options, "config", "set", "pop3.password", "secret"]) == 0
+    assert main([*options, "config", "set", "pop3.delete-after-pull", "maybe"]) == 0
+    assert main([*options, "pull"]) == 1
 
 
 def test_process_returns_without_imap_config_when_queue_is_empty(tmp_path: Path) -> None:
@@ -96,7 +125,9 @@ def test_queue_displays_mail_with_unknown_8bit_headers(
         b"Body\n"
     )
     assert stash_new_mail(config, raw_message) == 0
-    monkeypatch.setattr("omgmail.cli.shutil.get_terminal_size", lambda fallback: os.terminal_size((200, 20)))
+    monkeypatch.setattr(
+        "omgmail.cli.shutil.get_terminal_size", lambda fallback: os.terminal_size((200, 20))
+    )
 
     assert _do_queue(config) == 0
 

@@ -35,6 +35,7 @@ omgmail [global-options] <command>
 Commands:
 
 - `ingest`: reads one raw message from `stdin` and inserts into the queue.
+- `pull`: retrieves messages from a POP3 account into the queue.
 - `process`: atomically marks all queued rows for a processing attempt, processes each row, deletes
     successful rows, and keeps failed rows with a stored processing error. After deleting messages,
     it opportunistically vacuums the database if a "free" threshold is met.
@@ -45,6 +46,11 @@ Commands:
   - `config get <key>`: get a configuration value (e.g., `config get imap.host`).
   - `config delete <key>`: delete a configuration value (e.g., `config delete imap.password`).
   - `config list`: list all stored configuration values.
+
+Password values are redacted in command output. Use `config get <key> --show-secret` to
+reveal one. Passwords are stored unencrypted in SQLite; setting them on the command line
+may also expose them in shell history or the process list. Protect the database and its
+WAL files with appropriate filesystem permissions.
 
 Global options:
 
@@ -111,6 +117,29 @@ header before passing the email to OMGmail:
 | /usr/bin/omgmail ingest --db-path /var/spool/omgmail/queue.sqlite3
 ```
 
+### POP3 Pulling
+
+Instead of piping messages into `ingest`, configure a POP3 account and run `pull`:
+
+```bash
+omgmail config set pop3.host "pop.example.com"
+omgmail config set pop3.port "995"
+omgmail config set pop3.user "user@example.com"
+omgmail config set pop3.password "app-password"
+omgmail pull
+```
+
+POP3 connections use certificate-verified TLS. Port 995 is the default. Messages stay
+on the server by default; set `pop3.delete-after-pull` to `true` to delete them after
+they are committed to the local queue. Deletions take effect when the POP3 session
+successfully quits. Failed pulls can be retried; account-scoped POP3 UIDLs prevent
+messages from being queued again, even after they have been processed. The server must
+support UIDL and preserve its identifiers. Keep the queue database backed up, since it
+contains both queued messages and the UIDL history. Replacing it may re-import mail.
+
+You can schedule `pull` independently from `process`. Processing does not
+connect to the POP3 server, and pulling does not connect to IMAP.
+
 ### Processing
 
 Because processing involves authentication with a remote IMAP server,
@@ -119,8 +148,22 @@ pipeline.  But you can drive processing as a cron job, for example:
 
 ```cron
 # Upload emails to the remote IMAP every five minutes.
-*/5 * * * * /usr/bin/omgmail process --db-path /var/spool/omgmail/queue.sqlite3
+*/5 * * * * /usr/bin/omgmail --db-path /var/spool/omgmail/queue.sqlite3 process
 ```
+
+For POP3 ingestion, a cron job can pull and then process mail. Use `flock` to prevent
+overlapping runs of the entire sequence:
+
+```cron
+# Pull emails from a remote POP3 server, then upload them to the remote IMAP
+# every five minutes.
+*/5 * * * * /usr/bin/flock -n /var/spool/omgmail/pull-process.lock /bin/sh -c '/usr/bin/omgmail --db-path /var/spool/omgmail/queue.sqlite3 pull && /usr/bin/omgmail --db-path /var/spool/omgmail/queue.sqlite3 process'
+```
+
+The lock directory must already exist and be writable by the cron user. All jobs that
+should exclude one another must use the same lock file. If a run is still active, the
+next run is skipped. If `pull` fails, `process` is skipped for that run, even if some
+messages were queued before the failure.
 
 ## Cool, But ... Why?
 

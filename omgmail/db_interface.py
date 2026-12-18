@@ -90,6 +90,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS pop3_seen (
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            user TEXT NOT NULL,
+            uidl BLOB NOT NULL,
+            PRIMARY KEY (host, port, user, uidl)
+        );
         """)
 
     # Migrate existing queue tables created before processing columns existed.
@@ -133,6 +141,31 @@ def stash_new_mail(config: QueueConfig, raw_message: bytes | None = None) -> int
         return 0
 
     return 0
+
+
+def stash_pop3_mail(
+    config: QueueConfig, host: str, port: int, user: str, uidl: bytes, raw_message: bytes
+) -> bool:
+    with _open_connection(config) as conn:
+        conn.execute("PRAGMA synchronous=FULL")
+        result = conn.execute(
+            "INSERT OR IGNORE INTO pop3_seen (host, port, user, uidl) VALUES (?, ?, ?, ?)",
+            (host, port, user, sqlite3.Binary(uidl)),
+        )
+        if result.rowcount == 0:
+            return False
+        conn.execute("INSERT INTO queue (raw_content) VALUES (?)", (sqlite3.Binary(raw_message),))
+        conn.commit()
+    return True
+
+
+def has_seen_pop3_mail(config: QueueConfig, host: str, port: int, user: str, uidl: bytes) -> bool:
+    with _open_connection(config) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM pop3_seen WHERE host = ? AND port = ? AND user = ? AND uidl = ?",
+            (host, port, user, sqlite3.Binary(uidl)),
+        ).fetchone()
+        return row is not None
 
 
 @contextmanager

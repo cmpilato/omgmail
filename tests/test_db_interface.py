@@ -14,6 +14,7 @@ from omgmail.db_interface import (
     has_pending_mail,
     iterate_queue,
     stash_new_mail,
+    stash_pop3_mail,
 )
 
 
@@ -33,6 +34,27 @@ def _sample_message(subject: str) -> bytes:
         "\n"
         "Body\n"
     ).encode("utf-8")
+
+
+def test_pop3_uidl_is_recorded_with_queue_entry_and_scoped_to_account(tmp_path: Path) -> None:
+    config = _queue_config(tmp_path)
+    assert stash_pop3_mail(config, "pop.example.com", 995, "alice", b"id", b"message")
+    assert not stash_pop3_mail(config, "pop.example.com", 995, "alice", b"id", b"message")
+    assert stash_pop3_mail(config, "pop.example.com", 995, "bob", b"id", b"message")
+    assert count_queue_rows(config) == 2
+    iterate_queue(config)
+    assert not stash_pop3_mail(config, "pop.example.com", 995, "alice", b"id", b"message")
+
+
+def test_pop3_queue_failure_rolls_back_uidl(tmp_path: Path) -> None:
+    config = _queue_config(tmp_path)
+    db_interface.set_config_value(config, "test", "value")
+    with sqlite3.connect(config.db_path) as conn:
+        conn.execute("CREATE TRIGGER fail_queue BEFORE INSERT ON queue BEGIN SELECT RAISE(FAIL, 'fail'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        stash_pop3_mail(config, "pop.example.com", 995, "alice", b"id", b"message")
+    with sqlite3.connect(config.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pop3_seen").fetchone() == (0,)
 
 
 def test_process_deletes_successes_and_keeps_failures_with_error(tmp_path: Path) -> None:

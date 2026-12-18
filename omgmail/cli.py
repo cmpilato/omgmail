@@ -25,6 +25,7 @@ from .db_interface import (
     stash_new_mail,
 )
 from .imap_interface import OMGMailIMAPConfig, upload_mail_record
+from .pop3_interface import OMGMailPOP3Config, pull_mail
 
 LOGGER = logging.getLogger(__name__)
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
@@ -72,6 +73,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("ingest", help="Read a message from stdin and queue it")
+    subparsers.add_parser("pull", help="Pull messages from POP3 into the queue")
     subparsers.add_parser("process", help="Process a batch of queued messages")
     subparsers.add_parser("queue", help="Print a summary table of queued messages")
 
@@ -83,6 +85,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     get_parser = config_subparsers.add_parser("get", help="Get a configuration value")
     get_parser.add_argument("key", help="Configuration key (e.g., 'imap.host')")
+    get_parser.add_argument("--show-secret", action="store_true", help="Show a password value")
 
     set_parser = config_subparsers.add_parser("set", help="Set a configuration value")
     set_parser.add_argument("key", help="Configuration key (e.g., 'imap.host')")
@@ -151,6 +154,27 @@ def _mail_summary_from_record(mail: MailRecord) -> tuple[str, str, str]:
 
 def _do_ingest(queue_config: QueueConfig) -> int:
     return stash_new_mail(queue_config)
+
+
+def _do_pull(queue_config: QueueConfig) -> int:
+    try:
+        stored = list_config_values(queue_config)
+        host = stored["pop3.host"]
+        user = stored["pop3.user"]
+        password = stored["pop3.password"]
+        port = int(stored.get("pop3.port", "995"))
+        delete = stored.get("pop3.delete-after-pull", "false").lower()
+        if not host or not user or not password or not 1 <= port <= 65535:
+            raise ValueError("POP3 configuration is incomplete or invalid")
+        if delete not in ("true", "false"):
+            raise ValueError("pop3.delete-after-pull must be true or false")
+        config = OMGMailPOP3Config(host, port, user, password, delete == "true")
+        count = pull_mail(queue_config, config)
+    except Exception as exc:
+        LOGGER.error("POP3 pull failed: %s", exc)
+        return 1
+    LOGGER.info("Queued %d POP3 message(s).", count)
+    return 0
 
 
 def _configure_logging(level: int = logging.INFO) -> None:
@@ -278,7 +302,7 @@ def _do_config(queue_config: QueueConfig, args: argparse.Namespace) -> int:
             print("No configuration values set.")
             return 0
         for key, value in sorted(values.items()):
-            print(f"{key}={value}")
+            print(f"{key}={'********' if key.lower().endswith('.password') else value}")
         return 0
 
     if args.config_command == "get":
@@ -286,12 +310,15 @@ def _do_config(queue_config: QueueConfig, args: argparse.Namespace) -> int:
         if not value:
             print(f"No value set for '{args.key}'", file=sys.stderr)
             return 1
-        print(value)
+        print(
+            "********" if args.key.lower().endswith(".password") and not args.show_secret else value
+        )
         return 0
 
     if args.config_command == "set":
         set_config_value(queue_config, args.key, args.value)
-        print(f"Set {args.key}={args.value}")
+        value = "********" if args.key.lower().endswith(".password") else args.value
+        print(f"Set {args.key}={value}")
         return 0
 
     if args.config_command == "delete":
@@ -311,6 +338,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "ingest":
         return _do_ingest(queue_config)
+
+    if args.command == "pull":
+        return _do_pull(queue_config)
 
     if args.command == "process":
         return _do_process(queue_config)
