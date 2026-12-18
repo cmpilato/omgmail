@@ -1,6 +1,7 @@
 import argparse
 import datetime as dt
 import fcntl
+import logging
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
@@ -10,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 EX_TEMPFAIL = 75
+LOGGER = logging.getLogger(__name__)
+_VACUUM_MIN_FREE_BYTES = 1024 * 1024
+_VACUUM_MIN_FREE_PERCENT = 25
 
 
 @dataclass(frozen=True)
@@ -202,6 +206,28 @@ def _mark_queue_mail_failed(conn: sqlite3.Connection, mail: MailRecord, error: E
     conn.commit()
 
 
+def _vacuum_if_worthwhile(conn: sqlite3.Connection) -> None:
+    try:
+        free_pages = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        if (
+            free_pages * page_size < _VACUUM_MIN_FREE_BYTES
+            or free_pages * 100 < page_count * _VACUUM_MIN_FREE_PERCENT
+        ):
+            return
+
+        busy_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            conn.execute("PRAGMA busy_timeout=0")
+            conn.execute("VACUUM")
+        finally:
+            conn.execute(f"PRAGMA busy_timeout={busy_timeout}")
+        LOGGER.info("Vacuumed queue database after processing.")
+    except sqlite3.Error:
+        LOGGER.warning("Could not vacuum queue database after processing.", exc_info=True)
+
+
 def iterate_queue(
     config: QueueConfig,
     readonly: bool = False,
@@ -214,6 +240,7 @@ def iterate_queue(
 
             succeeded = 0
             failed = 0
+            deleted = 0
             for mail in pending:
                 try:
                     if processor is not None:
@@ -221,10 +248,14 @@ def iterate_queue(
                     succeeded += 1
                     if not readonly:
                         _delete_queue_mail(conn, mail)
+                        deleted += 1
                 except Exception as exc:  # noqa: BLE001
                     failed += 1
                     if not readonly:
                         _mark_queue_mail_failed(conn, mail, exc)
+
+            if deleted:
+                _vacuum_if_worthwhile(conn)
 
     return ProcessResult(total=succeeded + failed, succeeded=succeeded, failed=failed)
 

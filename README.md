@@ -36,7 +36,8 @@ Commands:
 
 - `ingest`: reads one raw message from `stdin` and inserts into the queue.
 - `process`: atomically marks all queued rows for a processing attempt, processes each row, deletes
-    successful rows, and keeps failed rows with a stored processing error.
+    successful rows, and keeps failed rows with a stored processing error. After deleting messages,
+    it opportunistically vacuums the database if a "free" threshold is met.
 - `queue`: prints a queue summary table (ID, sender, sent date, last processing attempt, processing
     error, and subject) with one message per line.
 - `config`: manage persistent configuration in the database.
@@ -149,4 +150,3 @@ his email into Gmail via IMAP.  He loses the spam protection that Google offers
 for mails it routes outright, but he gets to keep the Gmail interface.  (And his
 mails get delivered according to _his_ schedule rather than the often-long-delayed
 automagical poll rate that Gmail used when pulling emails via POP.)
-

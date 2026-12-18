@@ -1,7 +1,13 @@
+import logging
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import pytest
+
+import omgmail.db_interface as db_interface
 from omgmail.db_interface import (
     QueueConfig,
     count_queue_rows,
@@ -115,3 +121,89 @@ def test_process_updates_mark_and_error_on_retry(tmp_path: Path) -> None:
     assert second_row[0]
     assert second_row[0] != first_mark
     assert second_row[1] == "second error"
+
+
+@pytest.mark.parametrize(
+    ("free_pages", "page_count", "should_vacuum"),
+    [(255, 1000, False), (256, 1025, False), (256, 1024, True)],
+)
+def test_vacuum_thresholds(free_pages: int, page_count: int, should_vacuum: bool) -> None:
+    conn = MagicMock(spec=sqlite3.Connection)
+    conn.execute.return_value.fetchone.side_effect = [
+        (free_pages,),
+        (page_count,),
+        (4096,),
+        (30000,),
+    ]
+
+    db_interface._vacuum_if_worthwhile(conn)
+
+    statements = [call.args[0] for call in conn.execute.call_args_list]
+    assert ("VACUUM" in statements) is should_vacuum
+    if should_vacuum:
+        assert statements[-3:] == ["PRAGMA busy_timeout=0", "VACUUM", "PRAGMA busy_timeout=30000"]
+
+
+def test_process_vacuums_free_pages_and_preserves_failed_mail_and_config(tmp_path: Path) -> None:
+    config = _queue_config(tmp_path)
+    db_interface.set_config_value(config, "test.key", "kept")
+    assert stash_new_mail(config, b"large message\n" + b"x" * (2 * 1024 * 1024)) == 0
+    assert stash_new_mail(config, b"keep this message") == 0
+    with closing(sqlite3.connect(config.db_path)) as conn:
+        before = conn.execute("PRAGMA page_count").fetchone()[0]
+
+    def processor(mail, _baton) -> None:  # type: ignore[no-untyped-def]
+        if mail.raw_content == b"keep this message":
+            raise RuntimeError("keep")
+
+    result = iterate_queue(config, processor=processor)
+
+    assert (result.total, result.succeeded, result.failed) == (2, 1, 1)
+    with closing(sqlite3.connect(config.db_path)) as conn:
+        after = conn.execute("PRAGMA page_count").fetchone()[0]
+        assert conn.execute("SELECT raw_content, processing_error FROM queue").fetchall() == [
+            (b"keep this message", "keep")
+        ]
+        assert conn.execute("SELECT value FROM config WHERE key='test.key'").fetchone() == ("kept",)
+    assert after < before // 2
+
+
+def test_readonly_and_failed_processing_do_not_vacuum(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    config = _queue_config(tmp_path)
+    assert stash_new_mail(config, b"x" * (2 * 1024 * 1024)) == 0
+    vacuum = MagicMock()
+    monkeypatch.setattr(db_interface, "_vacuum_if_worthwhile", vacuum)
+
+    def fail(mail, _baton) -> None:  # type: ignore[no-untyped-def]
+        raise RuntimeError("failed")
+
+    iterate_queue(config, readonly=True)
+    iterate_queue(config, processor=fail)
+
+    vacuum.assert_not_called()
+    assert count_queue_rows(config) == 1
+
+
+def test_vacuum_busy_is_logged_without_losing_processed_mail(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    config = _queue_config(tmp_path)
+    assert stash_new_mail(config, b"x" * (2 * 1024 * 1024)) == 0
+    vacuum = db_interface._vacuum_if_worthwhile
+
+    def vacuum_with_writer(conn: sqlite3.Connection) -> None:
+        with closing(sqlite3.connect(config.db_path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            vacuum(conn)
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == config.busy_timeout_ms
+            writer.rollback()
+
+    monkeypatch.setattr(db_interface, "_vacuum_if_worthwhile", vacuum_with_writer)
+    caplog.set_level(logging.WARNING, logger="omgmail.db_interface")
+
+    result = iterate_queue(config)
+
+    assert (result.total, result.succeeded, result.failed) == (1, 1, 0)
+    assert count_queue_rows(config) == 0
+    assert "Could not vacuum queue database after processing." in caplog.text
+    assert "database is locked" in caplog.text
