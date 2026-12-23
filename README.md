@@ -54,9 +54,16 @@ WAL files with appropriate filesystem permissions.
 
 Global options:
 
+- `--profile NAME`: use a named profile. The default DB, emergency dump, and lock file
+    locations move into a subdirectory named for the profile (e.g.
+    `~/.local/state/omgmail/NAME/queue.sqlite3`), giving each profile its own queue and
+    configuration. Explicit path options below still take precedence. Names may contain
+    letters, digits, `_`, `.`, and `-`, and may not start with `.` or `-`.
 - `--db-path`: SQLite DB path (default: `~/.local/state/omgmail/queue.sqlite3`).
-- `--emergency-dump`: fallback file path for DB failures.
-- `--lock-file`: lock file path used to enforce single processor instance.
+- `--emergency-dump`: fallback file path for DB failures (default:
+    `~/.local/state/omgmail/emergency_dump.txt`).
+- `--lock-file`: lock file path used to enforce single processor instance (default:
+    `~/.local/state/omgmail/queue.lock`).
 - `--busy-timeout-ms`: SQLite busy timeout in milliseconds (default: `30000`).
 
 ## Example Integration

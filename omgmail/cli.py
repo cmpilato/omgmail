@@ -15,6 +15,8 @@ from .db_interface import (
     QueueConfig,
     build_config,
     default_db_path,
+    default_emergency_dump_path,
+    default_lock_file_path,
     delete_config_value,
     get_config_value,
     get_imap_config_from_db,
@@ -23,6 +25,7 @@ from .db_interface import (
     list_config_values,
     set_config_value,
     stash_new_mail,
+    validate_profile_name,
 )
 from .imap_interface import OMGMailIMAPConfig, upload_mail_record
 from .pop3_interface import OMGMailPOP3Config, pull_mail
@@ -32,9 +35,14 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
-def _build_arg_parser() -> argparse.ArgumentParser:
-    default_db = default_db_path()
+def _profile_name(value: str) -> str:
+    try:
+        return validate_profile_name(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
+
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Store incoming mail in a SQLite queue and process it later."
     )
@@ -44,19 +52,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         version=f"OMGmail {__version__}",
     )
     parser.add_argument(
+        "--profile",
+        type=_profile_name,
+        metavar="NAME",
+        help=(
+            "Use a named profile: default file locations move into a NAME "
+            f"subdirectory (e.g. {default_db_path('NAME')})"
+        ),
+    )
+    parser.add_argument(
         "--db-path",
-        default=str(default_db),
-        help="SQLite queue DB path (default: %(default)s)",
+        help=f"SQLite queue DB path (default: {default_db_path()})",
     )
     parser.add_argument(
         "--emergency-dump",
-        default=str(default_db.with_name("emergency_dump.txt")),
-        help="Emergency fallback file when DB writes fail (default: %(default)s)",
+        help=(
+            "Emergency fallback file when DB writes fail "
+            f"(default: {default_emergency_dump_path()})"
+        ),
     )
     parser.add_argument(
         "--lock-file",
-        default=str(default_db.with_suffix(".lock")),
-        help="Processor lock file path (default: %(default)s)",
+        help=f"Processor lock file path (default: {default_lock_file_path()})",
     )
     parser.add_argument(
         "--busy-timeout-ms",

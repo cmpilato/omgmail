@@ -2,6 +2,7 @@ import argparse
 import datetime as dt
 import fcntl
 import logging
+import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
@@ -49,14 +50,47 @@ class ProcessorAlreadyRunningError(RuntimeError):
 MailProcessor = Callable[[MailRecord, Any], None]
 
 
-def default_db_path() -> Path:
-    return Path.home() / ".local" / "state" / "omgmail" / "queue.sqlite3"
+PROFILE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def validate_profile_name(name: str) -> str:
+    """Return NAME if it is usable as a profile name, else raise ValueError.
+
+    Profile names become a directory name, so they are limited to letters,
+    digits, '_', '.', and '-', and may not start with '.' or '-'.
+    """
+    if not PROFILE_NAME_PATTERN.fullmatch(name):
+        raise ValueError(
+            f"invalid profile name {name!r}: use letters, digits, '_', '.', or '-', "
+            "not starting with '.' or '-'"
+        )
+    return name
+
+
+def default_state_dir(profile: str | None = None) -> Path:
+    base = Path.home() / ".local" / "state" / "omgmail"
+    return base / validate_profile_name(profile) if profile else base
+
+
+def default_db_path(profile: str | None = None) -> Path:
+    return default_state_dir(profile) / "queue.sqlite3"
+
+
+def default_emergency_dump_path(profile: str | None = None) -> Path:
+    return default_state_dir(profile) / "emergency_dump.txt"
+
+
+def default_lock_file_path(profile: str | None = None) -> Path:
+    return default_state_dir(profile) / "queue.lock"
 
 
 def build_config(args: argparse.Namespace) -> QueueConfig:
-    db_path = Path(args.db_path).expanduser()
-    emergency_dump_path = Path(args.emergency_dump).expanduser()
-    lock_file_path = Path(args.lock_file).expanduser()
+    profile = getattr(args, "profile", None)
+    db_path = Path(args.db_path or default_db_path(profile)).expanduser()
+    emergency_dump_path = Path(
+        args.emergency_dump or default_emergency_dump_path(profile)
+    ).expanduser()
+    lock_file_path = Path(args.lock_file or default_lock_file_path(profile)).expanduser()
     return QueueConfig(
         db_path=db_path,
         emergency_dump_path=emergency_dump_path,

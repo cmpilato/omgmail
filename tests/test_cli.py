@@ -3,15 +3,18 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from omgmail.cli import (
     LOG_DATE_FORMAT,
     LOG_FORMAT,
+    _build_arg_parser,
     _configure_logging,
     _do_process,
     _do_queue,
     main,
 )
-from omgmail.db_interface import QueueConfig, set_config_value, stash_new_mail
+from omgmail.db_interface import QueueConfig, build_config, set_config_value, stash_new_mail
 
 
 def _queue_config(tmp_path: Path) -> QueueConfig:
@@ -135,3 +138,36 @@ def test_queue_displays_mail_with_unknown_8bit_headers(
     assert "Sender Example" in output
     assert "Queue Summary" in output
     assert "Total messages in queue: 1" in output
+
+
+def test_profile_moves_default_paths_into_profile_subdirectory(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    base = tmp_path / ".local" / "state" / "omgmail"
+
+    default_config = build_config(_build_arg_parser().parse_args(["queue"]))
+    assert default_config.db_path == base / "queue.sqlite3"
+    assert default_config.emergency_dump_path == base / "emergency_dump.txt"
+    assert default_config.lock_file_path == base / "queue.lock"
+
+    profile_config = build_config(_build_arg_parser().parse_args(["--profile", "alice", "queue"]))
+    assert profile_config.db_path == base / "alice" / "queue.sqlite3"
+    assert profile_config.emergency_dump_path == base / "alice" / "emergency_dump.txt"
+    assert profile_config.lock_file_path == base / "alice" / "queue.lock"
+
+
+def test_explicit_paths_override_profile_defaults(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    args = _build_arg_parser().parse_args(
+        ["--profile", "alice", "--db-path", str(tmp_path / "custom.sqlite3"), "queue"]
+    )
+    config = build_config(args)
+    assert config.db_path == tmp_path / "custom.sqlite3"
+    assert config.lock_file_path == (
+        tmp_path / ".local" / "state" / "omgmail" / "alice" / "queue.lock"
+    )
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../evil", "a/b", "-x", ".hidden"])
+def test_invalid_profile_names_are_rejected(name: str) -> None:
+    with pytest.raises(SystemExit):
+        _build_arg_parser().parse_args(["--profile", name, "queue"])
